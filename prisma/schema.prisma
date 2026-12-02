@@ -1,0 +1,427 @@
+// Fleet operations schema.
+//
+// IMPORTANT: this database is completely separate from the official
+// TransJakarta GTFS dataset served by API Indonesia. Nothing here is official
+// TransJakarta fleet data; seeded rows are marked `isDemoRecord = true`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoleName {
+  PASSENGER
+  DRIVER
+  ADMIN
+}
+
+enum BusType {
+  DIESEL
+  ELECTRIC
+  HYBRID
+}
+
+enum BusStatus {
+  IN_SERVICE
+  RESTING
+  REFUELING
+  CHARGING
+  MAINTENANCE
+  BREAKDOWN
+  INCIDENT
+  OUT_OF_SERVICE
+}
+
+enum ShiftStatus {
+  ON_SHIFT
+  OFF_SHIFT
+}
+
+enum IncidentCategory {
+  TRAFFIC_ACCIDENT
+  ROAD_CLOSURE
+  HEAVY_TRAFFIC
+  FLOOD
+  VEHICLE_BREAKDOWN
+  ROAD_CONSTRUCTION
+  FALLEN_TREE
+  BUS_STOP_DISRUPTION
+  OTHER
+}
+
+enum IncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IncidentStatus {
+  REPORTED
+  UNDER_REVIEW
+  VERIFIED
+  IN_PROGRESS
+  RESOLVED
+  REJECTED
+}
+
+enum IncidentUpdateKind {
+  CREATED
+  STATUS_CHANGE
+  SEVERITY_CHANGE
+  VERIFICATION
+  ASSIGNMENT
+  NOTE
+}
+
+enum VehicleCondition {
+  GOOD
+  MINOR_ISSUE
+  MAJOR_ISSUE
+  UNSAFE
+}
+
+enum MaintenanceKind {
+  SCHEDULED
+  UNSCHEDULED
+}
+
+enum MaintenanceCategory {
+  ROUTINE_SERVICE
+  ENGINE
+  BRAKES
+  TIRES
+  ELECTRICAL
+  BODY_INTERIOR
+  AIR_CONDITIONING
+  CLEANING
+  OTHER
+}
+
+enum MaintenanceStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum EnergyLogKind {
+  REFUELING
+  CHARGING
+}
+
+enum NotificationKind {
+  INCIDENT_REPORTED
+  INCIDENT_VERIFIED
+  INCIDENT_REJECTED
+  INCIDENT_SEVERITY_CHANGED
+  INCIDENT_ASSIGNED
+  INCIDENT_RESOLVED
+  BUS_BREAKDOWN
+  MAINTENANCE_SCHEDULED
+  DRIVER_STATUS_CHANGED
+  SHIFT_STARTED
+  SHIFT_ENDED
+  ACCOUNT_UPDATED
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  name        RoleName @unique
+  description String
+  users       User[]
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String
+  name          String
+  phone         String?
+  roleId        String
+  role          Role      @relation(fields: [roleId], references: [id])
+  active        Boolean   @default(true)
+  isDemoAccount Boolean   @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  driver              Driver?
+  reportedIncidents   Incident[]          @relation("IncidentReporter")
+  supervisedIncidents Incident[]          @relation("IncidentSupervisor")
+  incidentUpdates     IncidentUpdate[]
+  statusLogsAuthored  BusStatusLog[]      @relation("StatusLogAuthor")
+  maintenanceCreated  MaintenanceRecord[] @relation("MaintenanceCreator")
+  assignmentsCreated  DriverAssignment[]  @relation("AssignmentCreator")
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+
+  @@index([roleId])
+}
+
+model Driver {
+  id            String    @id @default(cuid())
+  userId        String    @unique
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  licenseNumber String    @unique
+  phone         String?
+  active        Boolean   @default(true)
+  hiredAt       DateTime?
+  notes         String?
+  currentBusId  String?
+  currentBus    Bus?      @relation("DriverCurrentBus", fields: [currentBusId], references: [id], onDelete: SetNull)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  assignments DriverAssignment[]
+  statusLogs  BusStatusLog[]
+  incidents   Incident[]
+  energyLogs  FuelChargingLog[]
+
+  @@index([currentBusId])
+  @@index([active])
+}
+
+model Bus {
+  id              String    @id @default(cuid())
+  fleetNumber     String    @unique
+  plateNumber     String    @unique
+  busType         BusType
+  capacity        Int?
+  status          BusStatus @default(OUT_OF_SERVICE)
+  statusUpdatedAt DateTime  @default(now())
+  statusNote      String?
+  isPublicStatus  Boolean   @default(true)
+  lastLatitude    Float?
+  lastLongitude   Float?
+  lastLocationAt  DateTime?
+  active          Boolean   @default(true)
+  isDemoRecord    Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  currentDrivers   Driver[]            @relation("DriverCurrentBus")
+  assignments      DriverAssignment[]
+  statusLogs       BusStatusLog[]
+  maintenance      MaintenanceRecord[]
+  energyLogs       FuelChargingLog[]
+  incidents        Incident[]          @relation("IncidentBuses")
+  primaryIncidents Incident[]          @relation("IncidentPrimaryBus")
+
+  @@index([status])
+  @@index([active])
+}
+
+model Route {
+  id        String   @id @default(cuid())
+  routeId   String   @unique
+  shortName String
+  longName  String
+  color     String?
+  createdAt DateTime @default(now())
+
+  trips       Trip[]
+  assignments DriverAssignment[]
+  incidents   Incident[]         @relation("IncidentRoutes")
+  primaryFor  Incident[]         @relation("IncidentPrimaryRoute")
+
+  @@index([shortName])
+}
+
+model Trip {
+  id        String   @id @default(cuid())
+  routeId   String
+  route     Route    @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  tripId    String
+  headsign  String?
+  direction Int?
+  createdAt DateTime @default(now())
+
+  assignments DriverAssignment[]
+
+  @@unique([routeId, tripId])
+}
+
+model DriverAssignment {
+  id          String      @id @default(cuid())
+  driverId    String
+  driver      Driver      @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  busId       String
+  bus         Bus         @relation(fields: [busId], references: [id], onDelete: Restrict)
+  routeId     String?
+  route       Route?      @relation(fields: [routeId], references: [id], onDelete: SetNull)
+  tripId      String?
+  trip        Trip?       @relation(fields: [tripId], references: [id], onDelete: SetNull)
+  shiftStatus ShiftStatus @default(OFF_SHIFT)
+  active      Boolean     @default(true)
+  startedAt   DateTime?
+  endedAt     DateTime?
+  notes       String?
+  createdById String?
+  createdBy   User?       @relation("AssignmentCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([driverId, active])
+  @@index([busId, active])
+}
+
+model BusStatusLog {
+  id                    String    @id @default(cuid())
+  busId                 String
+  bus                   Bus       @relation(fields: [busId], references: [id], onDelete: Cascade)
+  driverId              String?
+  driver                Driver?   @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  authorUserId          String
+  author                User      @relation("StatusLogAuthor", fields: [authorUserId], references: [id], onDelete: Restrict)
+  status                BusStatus
+  note                  String?
+  latitude              Float?
+  longitude             Float?
+  facilityName          String?
+  startedAt             DateTime?
+  estimatedCompletionAt DateTime?
+  photoUrls             String[]  @default([])
+  publicVisible         Boolean   @default(true)
+  createdAt             DateTime  @default(now())
+
+  @@index([busId, createdAt])
+  @@index([driverId, createdAt])
+}
+
+model Incident {
+  id                       String            @id @default(cuid())
+  code                     String            @unique
+  category                 IncidentCategory
+  severity                 IncidentSeverity
+  verifiedSeverity         IncidentSeverity?
+  status                   IncidentStatus    @default(REPORTED)
+  description              String
+  occurredAt               DateTime
+  latitude                 Float?
+  longitude                Float?
+  busId                    String?
+  primaryBus               Bus?              @relation("IncidentPrimaryBus", fields: [busId], references: [id], onDelete: SetNull)
+  routeId                  String?
+  primaryRoute             Route?            @relation("IncidentPrimaryRoute", fields: [routeId], references: [id], onDelete: SetNull)
+  driverId                 String?
+  driver                   Driver?           @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  reportedById             String
+  reportedBy               User              @relation("IncidentReporter", fields: [reportedById], references: [id], onDelete: Restrict)
+  assignedSupervisorId     String?
+  assignedSupervisor       User?             @relation("IncidentSupervisor", fields: [assignedSupervisorId], references: [id], onDelete: SetNull)
+  publicVisible            Boolean           @default(true)
+  photoUrls                String[]          @default([])
+  estimatedDurationMinutes Int?
+  resolutionNote           String?
+  resolvedAt               DateTime?
+  createdAt                DateTime          @default(now())
+  updatedAt                DateTime          @updatedAt
+
+  updates IncidentUpdate[]
+  buses   Bus[]            @relation("IncidentBuses")
+  routes  Route[]          @relation("IncidentRoutes")
+
+  @@index([status])
+  @@index([occurredAt])
+  @@index([driverId, occurredAt])
+  @@index([routeId])
+}
+
+model IncidentUpdate {
+  id           String             @id @default(cuid())
+  incidentId   String
+  incident     Incident           @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  authorId     String
+  author       User               @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  kind         IncidentUpdateKind
+  note         String?
+  fromStatus   IncidentStatus?
+  toStatus     IncidentStatus?
+  fromSeverity IncidentSeverity?
+  toSeverity   IncidentSeverity?
+  internal     Boolean            @default(false)
+  createdAt    DateTime           @default(now())
+
+  @@index([incidentId, createdAt])
+}
+
+model MaintenanceRecord {
+  id           String              @id @default(cuid())
+  busId        String
+  bus          Bus                 @relation(fields: [busId], references: [id], onDelete: Cascade)
+  kind         MaintenanceKind
+  category     MaintenanceCategory
+  status       MaintenanceStatus   @default(PLANNED)
+  condition    VehicleCondition?
+  scheduledFor DateTime?
+  startedAt    DateTime?
+  completedAt  DateTime?
+  odometerKm   Int?
+  notes        String?
+  createdById  String
+  createdBy    User                @relation("MaintenanceCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  @@index([busId, createdAt])
+  @@index([status])
+}
+
+model FuelChargingLog {
+  id                    String        @id @default(cuid())
+  busId                 String
+  bus                   Bus           @relation(fields: [busId], references: [id], onDelete: Cascade)
+  driverId              String?
+  driver                Driver?       @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  kind                  EnergyLogKind
+  facilityName          String
+  startedAt             DateTime
+  estimatedCompletionAt DateTime?
+  completedAt           DateTime?
+  litres                Float?
+  kwh                   Float?
+  notes                 String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  @@index([busId, startedAt])
+}
+
+model Notification {
+  id           String           @id @default(cuid())
+  userId       String?
+  user         User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  audienceRole RoleName?
+  kind         NotificationKind
+  title        String
+  body         String
+  entityType   String?
+  entityId     String?
+  readAt       DateTime?
+  createdAt    DateTime         @default(now())
+
+  @@index([userId, readAt])
+  @@index([audienceRole, createdAt])
+}
+
+model AuditLog {
+  id          String    @id @default(cuid())
+  actorUserId String?
+  actor       User?     @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorRole   RoleName?
+  action      String
+  entityType  String
+  entityId    String?
+  metadata    Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime  @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
